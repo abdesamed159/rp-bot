@@ -1,0 +1,13 @@
+name: Keep bot alive
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render health endpoint
+        run: curl -fsS https://rp-bot-0wu1.onrender.com/ || true
