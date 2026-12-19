@@ -2,6 +2,7 @@ import asyncio
 import discord
 from discord.ext import commands
 import config
+import database
 from webserver import start_webserver
 
 
@@ -13,7 +14,8 @@ class RPBot(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
-        cogs = ["verify", "menu_cog"]
+        database.init_db()
+        cogs = ["verify", "menu_cog", "probot_mod"]
         for cog in cogs:
             await self.load_extension(cog)
             print(f"✅ تم تحميل: {cog}")

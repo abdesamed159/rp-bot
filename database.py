@@ -47,8 +47,103 @@ def init_db() -> None:
                 user_id INTEGER NOT NULL,
                 PRIMARY KEY (event_id, user_id)
             );
+            CREATE TABLE IF NOT EXISTS warnings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                executor_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                details TEXT,
+                evidence TEXT,
+                dm_channel_id INTEGER,
+                dm_message_id INTEGER,
+                created_at INTEGER NOT NULL,
+                removed INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
+
+
+def ensure_warnings_table() -> None:
+    """Create the warnings table if an older database file does not have it."""
+    with get_conn() as c:
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS warnings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                guild_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                executor_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                details TEXT,
+                evidence TEXT,
+                dm_channel_id INTEGER,
+                dm_message_id INTEGER,
+                created_at INTEGER NOT NULL,
+                removed INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+
+
+# ---------- التحذيرات ----------
+def add_warning(
+    guild_id: int,
+    user_id: int,
+    executor_id: int,
+    reason: str,
+    details: str | None = None,
+    evidence: str | None = None,
+    dm_channel_id: int | None = None,
+    dm_message_id: int | None = None,
+) -> int:
+    ensure_warnings_table()
+    with get_conn() as c:
+        cur = c.execute(
+            """
+            INSERT INTO warnings
+                (guild_id, user_id, executor_id, reason, details, evidence,
+                 dm_channel_id, dm_message_id, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                guild_id,
+                user_id,
+                executor_id,
+                reason,
+                details,
+                evidence,
+                dm_channel_id,
+                dm_message_id,
+                now(),
+            ),
+        )
+        return int(cur.lastrowid)
+
+
+def active_warnings(guild_id: int, user_id: int) -> list[sqlite3.Row]:
+    ensure_warnings_table()
+    with get_conn() as c:
+        return c.execute(
+            """
+            SELECT * FROM warnings
+            WHERE guild_id = ? AND user_id = ? AND removed = 0
+            ORDER BY id DESC
+            """,
+            (guild_id, user_id),
+        ).fetchall()
+
+
+def get_warning(warn_id: int) -> sqlite3.Row | None:
+    ensure_warnings_table()
+    with get_conn() as c:
+        return c.execute("SELECT * FROM warnings WHERE id = ?", (warn_id,)).fetchone()
+
+
+def remove_warning(warn_id: int) -> None:
+    ensure_warnings_table()
+    with get_conn() as c:
+        c.execute("UPDATE warnings SET removed = 1 WHERE id = ?", (warn_id,))
 
 
 # ---------- الاقتصاد ----------
