@@ -3,6 +3,7 @@ import discord
 from discord.ext import commands
 import config
 import database
+import warn_utils
 from webserver import start_webserver
 
 
@@ -17,8 +18,10 @@ class RPBot(commands.Bot):
         database.init_db()
         cogs = ["verify", "menu_cog"]
         for cog in cogs:
-            await self.load_extension(cog)
+            await self.load_extension(f"cogs.{cog}")
             print(f"✅ تم تحميل: {cog}")
+        # إعادة ضبط رتب التحذير حسب عدد التحذيرات المخزنة
+        await warn_utils.reconcile_step_roles(self)
         # مزامنة أوامر Slash (app_commands) مع Discord
         try:
             if config.GUILD_ID:
@@ -28,7 +31,7 @@ class RPBot(commands.Bot):
                 self.tree.clear_commands(guild=guild)
                 await self.tree.sync(guild=guild)
                 for cog in cogs:
-                    await self.reload_extension(cog)
+                    await self.reload_extension(f"cogs.{cog}")
                 synced = await self.tree.sync(guild=guild)
                 print(f"✅ تمت مزامنة {len(synced)} أمر/أوامر مع السيرفر {config.GUILD_ID}: {[c.name for c in synced]}")
             else:

@@ -156,6 +156,12 @@ def active_warnings(guild_id: int, user_id: int, kind: str | None = None) -> lis
         ).fetchall()
 
 
+def all_active_warnings() -> list[sqlite3.Row]:
+    ensure_warnings_table()
+    with get_conn() as c:
+        return c.execute("SELECT * FROM warnings WHERE removed = 0").fetchall()
+
+
 def get_warning(warn_id: int) -> sqlite3.Row | None:
     ensure_warnings_table()
     with get_conn() as c:

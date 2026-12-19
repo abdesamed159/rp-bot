@@ -144,6 +144,25 @@ async def _sync_step_roles(bot, guild_id: int, user_id: int, kind: str) -> str |
         return None
 
 
+async def reconcile_step_roles(bot) -> None:
+    """Re-apply escalation roles from stored warnings (e.g. after restart)."""
+    try:
+        rows = database.all_active_warnings()
+    except Exception:
+        return
+
+    seen: set[tuple] = set()
+    for row in rows:
+        kind = row["kind"] if "kind" in row.keys() else "normal"
+        if kind not in KINDS:
+            kind = "normal"
+        key = (row["guild_id"], row["user_id"], kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        await _sync_step_roles(bot, key[0], key[1], key[2])
+
+
 async def issue_warning(
     bot,
     target,
