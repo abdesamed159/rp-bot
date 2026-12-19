@@ -15,7 +15,7 @@ class RPBot(commands.Bot):
 
     async def setup_hook(self):
         database.init_db()
-        cogs = ["verify", "menu_cog", "probot_mod"]
+        cogs = ["verify", "menu_cog"]
         for cog in cogs:
             await self.load_extension(cog)
             print(f"✅ تم تحميل: {cog}")

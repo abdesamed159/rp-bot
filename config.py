@@ -43,4 +43,8 @@ WARN_ROLE_IDS = [
 # للتوافق مع الإعداد القديم (إن وُجد WARN_ROLE_ID في .env)
 WARN_ROLE_ID = _int("WARN_ROLE_ID")
 HIGH_ACCESS_ROLE_ID = 1555594631020814406
+# رتبة أوامر الروم: مسح / قفل / فتح فقط
+CHANNEL_MOD_ROLE_ID = 1582420035014623293
+# رتبة: إسكات / معلومات / تحذير
+MUTE_INFO_WARN_ROLE_ID = 1582419898611802304
 LOG_CHANNEL_ID = 1580684467876667402

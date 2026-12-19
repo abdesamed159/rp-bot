@@ -14,6 +14,10 @@ ACTION_LABELS = {
     "mute": "TIMEOUT",
     "warn": "WARN",
     "unwarn": "UNWARN",
+    "clear": "CLEAR",
+    "lock": "LOCK",
+    "unlock": "UNLOCK",
+    "userinfo": "USERINFO",
 }
 
 ACTION_COLORS = {
@@ -22,6 +26,22 @@ ACTION_COLORS = {
     "mute": discord.Color.gold(),
     "warn": discord.Color.yellow(),
     "unwarn": discord.Color.green(),
+    "clear": discord.Color.blurple(),
+    "lock": discord.Color.dark_grey(),
+    "unlock": discord.Color.teal(),
+    "userinfo": discord.Color.blue(),
+}
+
+ACTION_DESCRIPTIONS = {
+    "ban": "حظر العضو من السيرفر",
+    "kick": "طرد العضو من السيرفر",
+    "mute": "إسكات العضو مؤقتًا",
+    "warn": "تحذير العضو (رسالة في الخاص)",
+    "unwarn": "إزالة تحذير وحذف رسالته من الخاص",
+    "clear": "مسح رسائل الروم",
+    "lock": "قفل الروم",
+    "unlock": "فتح الروم",
+    "userinfo": "عرض معلومات العضو",
 }
 
 UNIT_OPTIONS = {
@@ -40,7 +60,7 @@ def _is_image_url(url: str) -> bool:
 async def log_action(
     bot: commands.Bot,
     action: str,
-    target: discord.Member,
+    target,
     reason: str,
     executor: discord.abc.User,
     details: str | None = None,
@@ -69,9 +89,8 @@ async def log_action(
         except Exception:
             pass
 
-    # DM the punished/target user (not the executor).
-    # Warnings are DMed by warn_utils.issue_warning so their message id can be stored.
-    if action != "warn":
+    # فقط الأعضاء يستلمون رسالة خاص. التحذير يرسله warn_utils عشان نخزّن معرّف الرسالة.
+    if action != "warn" and isinstance(target, discord.Member):
         try:
             await target.send(
                 content="تم اتخاذ إجراء بحقك داخل السيرفر. هذه تفاصيل الإجراء:",
@@ -100,36 +119,37 @@ class RobustView(discord.ui.View):
 
 
 class ActionSelect(discord.ui.Select):
-    """Select menu for choosing the moderation action."""
+    """One grouped dropdown (members / channel / info)."""
 
-    def __init__(self, allowed: set[str]):
-        options = []
-        if "ban" in allowed:
-            options.append(discord.SelectOption(label="ban", value="ban", description="حظر العضو من السيرفر"))
-        if "kick" in allowed:
-            options.append(discord.SelectOption(label="kick", value="kick", description="طرد العضو من السيرفر"))
-        if "mute" in allowed:
-            options.append(discord.SelectOption(label="timeout", value="mute", description="إسكات العضو مؤقتًا"))
-        if "warn" in allowed:
-            options.append(discord.SelectOption(label="warn", value="warn", description="تحذير العضو (رسالة في الخاص)"))
-        if "unwarn" in allowed:
-            options.append(discord.SelectOption(label="unwarn", value="unwarn", description="إزالة تحذير وحذف رسالته من الخاص"))
-        super().__init__(placeholder="اختر العملية...", options=options, min_values=1, max_values=1)
+    def __init__(self, actions: list[str], placeholder: str):
+        options = [
+            discord.SelectOption(
+                label="timeout" if a == "mute" else a,
+                value=a,
+                description=ACTION_DESCRIPTIONS.get(a, ""),
+            )
+            for a in actions
+        ]
+        super().__init__(placeholder=placeholder, options=options, min_values=1, max_values=1)
 
     async def callback(self, interaction: discord.Interaction):
         action = self.values[0]
+
+        if action in ("clear", "lock", "unlock"):
+            modal = ChannelActionModal(action)
+            if not interaction.response.is_done():
+                await interaction.response.send_modal(modal)
+            else:
+                await interaction.followup.send_modal(modal)
+            return
+
         view = RobustView(timeout=180)
         view.add_item(TargetSelect(action))
+        content = f"اختر العضو المستهدف لعملية **{ACTION_LABELS.get(action, action.upper())}**."
         if not interaction.response.is_done():
-            await interaction.response.edit_message(
-                content=f"اختر العضو المستهدف لعملية **{ACTION_LABELS.get(action, action.upper())}**.",
-                view=view,
-            )
+            await interaction.response.edit_message(content=content, view=view)
         else:
-            await interaction.edit_original_response(
-                content=f"اختر العضو المستهدف لعملية **{ACTION_LABELS.get(action, action.upper())}**.",
-                view=view,
-            )
+            await interaction.edit_original_response(content=content, view=view)
 
 
 class TargetSelect(discord.ui.UserSelect):
@@ -156,22 +176,22 @@ class TargetSelect(discord.ui.UserSelect):
             await interaction.response.edit_message(content="❌ العضو غير موجود في السيرفر.", view=None)
             return
 
-        if member_obj.id == interaction.user.id:
+        if member_obj.id == interaction.user.id and self.action != "userinfo":
             await interaction.response.edit_message(content="❌ لا يمكنك اختيار نفسك.", view=None)
             return
-        if member_obj.bot:
+        if member_obj.bot and self.action != "userinfo":
             await interaction.response.edit_message(content="❌ لا يمكن اختيار بوت.", view=None)
             return
-        #_rbac: للتحذير وإزالته نسمح حتى بأعضاء الإدارة (High Access) حسب طلب المستخدم
-        if self.action not in ("warn", "unwarn") and config.HIGH_ACCESS_ROLE_ID and any(r.id == config.HIGH_ACCESS_ROLE_ID for r in member_obj.roles):
+
+        punitive = self.action in ("ban", "kick", "mute")
+        if punitive and config.HIGH_ACCESS_ROLE_ID and any(r.id == config.HIGH_ACCESS_ROLE_ID for r in member_obj.roles):
             await interaction.response.edit_message(
                 content=f"❌ لا يمكن اختيار {member_obj.mention} لأنه يملك رتبة الحماية (High Access).",
                 view=None,
             )
             return
 
-        # التحذير وإزالته لا يحتاجان صلاحية على رتبة العضو (أوامر الإدارة تحتاج ذلك)
-        if self.action not in ("warn", "unwarn"):
+        if punitive:
             me = interaction.guild.me
             if me and member_obj.top_role >= me.top_role:
                 await interaction.response.edit_message(
@@ -179,6 +199,14 @@ class TargetSelect(discord.ui.UserSelect):
                     view=None,
                 )
                 return
+
+        if self.action == "userinfo":
+            embed = _userinfo_embed(member_obj, interaction.guild)
+            if not interaction.response.is_done():
+                await interaction.response.edit_message(content=None, embed=embed, view=None)
+            else:
+                await interaction.edit_original_response(content=None, embed=embed, view=None)
+            return
 
         if self.action == "unwarn":
             warnings = database.active_warnings(interaction.guild.id, member_obj.id)
@@ -312,7 +340,7 @@ class PunishModal(discord.ui.Modal):
         reason = str(self.reason_input.value).strip()
         evidence = str(self.evidence_input.value).strip() or None
         minutes = None
-        details = None
+        details = "تحذير رسمي" if self.action == "warn" else None
 
         if self.action == "mute":
             raw = str(self.duration_input.value).strip()
@@ -327,11 +355,7 @@ class PunishModal(discord.ui.Modal):
             minutes = number * self.unit_multiplier
             details = f"{number} {self.unit_name} ({minutes} دقيقة)"
 
-        if self.action == "warn":
-            details = "تحذير رسمي"
-
         member = self.member
-        # Re-fetch member to reduce stale state issues
         if interaction.guild:
             fresh = interaction.guild.get_member(member.id)
             if fresh is not None:
@@ -376,6 +400,109 @@ class PunishModal(discord.ui.Modal):
             await interaction.response.send_message(f"❌ فشل تنفيذ الإجراء: {e}", ephemeral=True)
 
 
+class ChannelActionModal(discord.ui.Modal):
+    """Modal for clear / lock / unlock actions."""
+
+    def __init__(self, action: str):
+        super().__init__(title=f"{ACTION_LABELS[action]} - إدارة الروم")
+        self.action = action
+        if action == "clear":
+            self.amount_input = discord.ui.TextInput(
+                label="عدد الرسائل (1-100)",
+                style=discord.TextStyle.short,
+                required=True,
+                max_length=3,
+                placeholder="مثال: 10",
+            )
+            self.add_item(self.amount_input)
+        else:
+            self.reason_input = discord.ui.TextInput(
+                label="السبب (اختياري)",
+                style=discord.TextStyle.short,
+                required=False,
+                max_length=200,
+                placeholder="سبب القفل أو الفتح",
+            )
+            self.add_item(self.reason_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel) or not interaction.guild:
+            await interaction.response.send_message("❌ هذا الإجراء يعمل داخل الرومات النصية فقط.", ephemeral=True)
+            return
+
+        try:
+            if self.action == "clear":
+                try:
+                    amount = int(str(self.amount_input.value).strip())
+                except ValueError:
+                    await interaction.response.send_message("⚠️ اكتب عددًا صحيحًا.", ephemeral=True)
+                    return
+                if amount < 1 or amount > 100:
+                    await interaction.response.send_message("⚠️ العدد يجب أن يكون بين **1** و **100**.", ephemeral=True)
+                    return
+                deleted = await channel.purge(limit=amount)
+                await log_action(
+                    interaction.client,
+                    "clear",
+                    channel,
+                    "مسح رسائل الروم",
+                    executor=interaction.user,
+                    details=f"تم مسح {len(deleted)} رسالة",
+                )
+                await interaction.response.send_message(f"✅ تم مسح **{len(deleted)}** رسالة.", ephemeral=True)
+
+            elif self.action in ("lock", "unlock"):
+                reason = str(self.reason_input.value).strip() or ("قفل الروم مؤقتًا" if self.action == "lock" else "فتح الروم")
+                overwrite = channel.overwrites_for(interaction.guild.default_role)
+                overwrite.send_messages = False if self.action == "lock" else None
+                await channel.set_permissions(
+                    interaction.guild.default_role,
+                    overwrite=overwrite,
+                    reason=f"{reason} | بواسطة {interaction.user}",
+                )
+                await log_action(
+                    interaction.client,
+                    self.action,
+                    channel,
+                    reason,
+                    executor=interaction.user,
+                    details="قفل الروم" if self.action == "lock" else "فتح الروم",
+                )
+                await interaction.response.send_message(
+                    f"✅ تم {'قفل' if self.action == 'lock' else 'فتح'} {channel.mention}.",
+                    ephemeral=True,
+                )
+        except discord.Forbidden:
+            await interaction.response.send_message("❌ لا أملك صلاحية تنفيذ هذا الإجراء في هذا الروم.", ephemeral=True)
+        except discord.HTTPException as e:
+            await interaction.response.send_message(f"❌ فشل تنفيذ الإجراء: {e}", ephemeral=True)
+
+
+def _userinfo_embed(member: discord.Member, guild: discord.Guild) -> discord.Embed:
+    roles = [r.mention for r in member.roles if r != guild.default_role]
+    roles_text = ", ".join(roles[:10]) if roles else "لا توجد رتب"
+    embed = discord.Embed(
+        title="📋 معلومات العضو",
+        color=member.color if member.color.value else discord.Color.blue(),
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.add_field(name="الاسم", value=member.mention, inline=True)
+    embed.add_field(name="الـ ID", value=f"`{member.id}`", inline=True)
+    embed.add_field(
+        name="تاريخ إنشاء الحساب",
+        value=discord.utils.format_dt(member.created_at, style="R"),
+        inline=False,
+    )
+    embed.add_field(
+        name="تاريخ دخول السيرفر",
+        value=discord.utils.format_dt(member.joined_at, style="R") if member.joined_at else "غير معروف",
+        inline=False,
+    )
+    embed.add_field(name="الرتب", value=roles_text, inline=False)
+    return embed
+
+
 class MenuCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -383,24 +510,42 @@ class MenuCog(commands.Cog):
     def _allowed_actions(self, user: discord.Member) -> set[str]:
         allowed: set[str] = set()
         role_ids = {r.id for r in user.roles}
+
         if config.BAN_ROLE_ID in role_ids:
             allowed.add("ban")
         if config.KICK_ROLE_ID in role_ids:
             allowed.add("kick")
         if config.TIMEOUT_ROLE_ID in role_ids:
             allowed.add("mute")
-        # التحذير: رتب التحذير المخصصة + High Access
+
+        # التحذير: رتب التحذير + High Access + رتبة (إسكات/معلومات/تحذير)
         warn_roles = set(getattr(config, "WARN_ROLE_IDS", []))
         if config.WARN_ROLE_ID:
             warn_roles.add(config.WARN_ROLE_ID)
         if config.HIGH_ACCESS_ROLE_ID:
             warn_roles.add(config.HIGH_ACCESS_ROLE_ID)
+        warn_roles.add(config.MUTE_INFO_WARN_ROLE_ID)
         if role_ids & warn_roles:
             allowed.add("warn")
             allowed.add("unwarn")
+
+        # الرتبة djh: إسكات + معلومات + تحذير
+        if config.MUTE_INFO_WARN_ROLE_ID in role_ids:
+            allowed.add("mute")
+            allowed.add("userinfo")
+
+        # رتبة أوامر الروم: مسح + قفل + فتح فقط
+        if config.CHANNEL_MOD_ROLE_ID in role_ids:
+            allowed.add("clear")
+            allowed.add("lock")
+            allowed.add("unlock")
+
         return allowed
 
-    @app_commands.command(name="menu", description="فتح قائمة أوامر الإدارة (ban/kick/timeout/warn/unwarn)")
+    @app_commands.command(
+        name="menu",
+        description="قائمة الإدارة: ban/kick/timeout/warn/unwarn/clear/lock/unlock/userinfo",
+    )
     @app_commands.guilds(config.GUILD_ID)
     async def menu(self, interaction: discord.Interaction):
         if not isinstance(interaction.user, discord.Member):
@@ -408,15 +553,25 @@ class MenuCog(commands.Cog):
             return
 
         allowed = self._allowed_actions(interaction.user)
-        if not allowed:
+        view = RobustView(timeout=180)
+        member_actions = [a for a in ("ban", "kick", "mute", "warn", "unwarn") if a in allowed]
+        channel_actions = [a for a in ("clear", "lock", "unlock") if a in allowed]
+        info_actions = ["userinfo"] if "userinfo" in allowed else []
+
+        if member_actions:
+            view.add_item(ActionSelect(member_actions, placeholder="━━ أوامر الأعضاء ━━"))
+        if channel_actions:
+            view.add_item(ActionSelect(channel_actions, placeholder="━━ أوامر الروم ━━"))
+        if info_actions:
+            view.add_item(ActionSelect(info_actions, placeholder="━━ المعلومات ━━"))
+
+        if not view.children:
             await interaction.response.send_message(
                 "❌ لا تملك صلاحية لاستخدام أوامر الإدارة المتاحة.",
                 ephemeral=True,
             )
             return
 
-        view = RobustView(timeout=180)
-        view.add_item(ActionSelect(allowed))
         await interaction.response.send_message(
             "اختر العملية من القائمة:",
             view=view,
