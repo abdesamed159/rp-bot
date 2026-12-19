@@ -1,7 +1,8 @@
 """Shared helpers for issuing and removing warnings.
 
-Both the /menu command and the ProBot text commands use these helpers so that
-every warning is stored, DMed to the target, and can be removed with `unwarn`.
+Both /menu actions (normal warn + admin black warn) use these helpers so every
+warning is stored, DMed to the target, Removed on `unwarn`, and gives the target
+the matching escalation role.
 """
 
 import discord
@@ -16,6 +17,8 @@ ACTION_LABELS = {
     "mute": "TIMEOUT",
     "warn": "WARN",
     "unwarn": "UNWARN",
+    "blackwarn": "BLACK WARN",
+    "unblackwarn": "UNBLACK WARN",
 }
 
 ACTION_COLORS = {
@@ -24,7 +27,33 @@ ACTION_COLORS = {
     "mute": discord.Color.gold(),
     "warn": discord.Color.yellow(),
     "unwarn": discord.Color.green(),
+    "blackwarn": discord.Color.dark_red(),
+    "unblackwarn": discord.Color.green(),
 }
+
+# أنواع التحذير: عادي / بلاك ورن إداري
+KINDS = {
+    "normal": {
+        "action": "warn",
+        "unaction": "unwarn",
+        "label": "WARN",
+        "title": "تحذير رسمي",
+        "roles": getattr(config, "WARN_STEP_ROLE_IDS", []),
+        "default_details": "تحذير رسمي",
+        "dm_text": "⚠️ لقد تم تحذيرك داخل السيرفر. هذه تفاصيل التحذير:",
+    },
+    "black": {
+        "action": "blackwarn",
+        "unaction": "unblackwarn",
+        "label": "BLACK WARN",
+        "title": "بلاك ورن إداري",
+        "roles": getattr(config, "BLACK_WARN_STEP_ROLE_IDS", []),
+        "default_details": "بلاك ورن إداري",
+        "dm_text": "⛔ لقد تم إصدار بلاك ورن إداري بحقك. هذه تفاصيل التحذير:",
+    },
+}
+
+DM_MARKER_PREFIX = "warn-id:"
 
 
 def _is_image_url(url: str) -> bool:
@@ -32,7 +61,15 @@ def _is_image_url(url: str) -> bool:
     return lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"))
 
 
-def _log_embed(action: str, target, reason: str, executor, details: str | None, evidence: str | None):
+def _log_embed(
+    action: str,
+    target,
+    reason: str,
+    executor,
+    details: str | None,
+    evidence: str | None,
+    warn_id: int | None = None,
+):
     name = ACTION_LABELS.get(action, action.upper())
     embed = discord.Embed(
         title=f"📝 {name}",
@@ -48,6 +85,9 @@ def _log_embed(action: str, target, reason: str, executor, details: str | None, 
         embed.add_field(name="الدليل", value=evidence, inline=False)
         if _is_image_url(evidence):
             embed.set_image(url=evidence)
+    if warn_id is not None:
+        # يُستخدم هذا المعرّف لإيجاد رسالة الخاص وحذفها حتى لو تغيّر معرّف الرسالة.
+        embed.set_footer(text=f"{DM_MARKER_PREFIX}{warn_id}")
     return embed
 
 
@@ -60,40 +100,122 @@ async def send_log(bot, embed: discord.Embed) -> None:
             pass
 
 
-async def issue_warning(bot, target, reason: str, executor, details: str | None = None, evidence: str | None = None) -> int:
-    """Log the warning, DM the target and store the DM message id."""
-    details = details or "تحذير رسمي"
-    embed = _log_embed("warn", target, reason, executor, details, evidence)
-    await send_log(bot, embed)
+def _normalize_kind(kind: str | None) -> str:
+    return kind if kind in KINDS else "normal"
 
-    dm_message = None
+
+async def _sync_step_roles(bot, guild_id: int, user_id: int, kind: str) -> str | None:
+    """Give the member the role matching their warning count (1 → 2 → 3)."""
+    guild = bot.get_guild(guild_id)
+    if guild is None:
+        return None
+    member = guild.get_member(user_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(user_id)
+        except Exception:
+            return None
+
+    role_ids = KINDS[_normalize_kind(kind)]["roles"]
+    if not role_ids:
+        return None
+
+    count = len(database.active_warnings(guild_id, user_id, _normalize_kind(kind)))
+    if count < 1:
+        return None
+
+    index = min(count, len(role_ids)) - 1
+    wanted_id = int(role_ids[index])
+    wanted = guild.get_role(wanted_id)
+    if wanted is None:
+        return None
+
     try:
-        dm_message = await target.send(
-            content="⚠️ لقد تم تحذيرك داخل السيرفر. هذه تفاصيل التحذير:",
-            embed=embed,
-        )
+        for old_id in role_ids:
+            if int(old_id) == wanted_id:
+                continue
+            old_role = guild.get_role(int(old_id))
+            if old_role is not None and old_role in member.roles:
+                await member.remove_roles(old_role, reason="تحديث رتبة التحذير")
+        if wanted not in member.roles:
+            await member.add_roles(wanted, reason=f"تحذير رقم {count}")
+        return wanted.name
     except Exception:
-        pass
+        return None
 
-    return database.add_warning(
-        guild_id=target.guild.id if target.guild else config.GUILD_ID,
+
+async def issue_warning(
+    bot,
+    target,
+    reason: str,
+    executor,
+    details: str | None = None,
+    evidence: str | None = None,
+    kind: str = "normal",
+) -> int:
+    """Store, log, DM the target and apply the escalation role."""
+    kind = _normalize_kind(kind)
+    info = KINDS[kind]
+    details = details or info["default_details"]
+    guild_id = target.guild.id if getattr(target, "guild", None) else config.GUILD_ID
+
+    warn_id = database.add_warning(
+        guild_id=guild_id,
         user_id=target.id,
         executor_id=executor.id,
         reason=reason,
         details=details,
         evidence=evidence,
-        dm_channel_id=dm_message.channel.id if dm_message else None,
-        dm_message_id=dm_message.id if dm_message else None,
+        kind=kind,
     )
 
+    embed = _log_embed(info["action"], target, reason, executor, details, evidence, warn_id=warn_id)
+    await send_log(bot, embed)
 
-async def remove_warning(bot, warn_id: int, executor) -> bool:
-    """Delete the warning DM, mark it removed, and log the unwarn action."""
-    record = database.get_warning(warn_id)
-    if record is None or record["removed"]:
-        return False
+    dm_message = None
+    try:
+        dm_message = await target.send(content=info["dm_text"], embed=embed)
+    except Exception:
+        pass
 
-    deleted = False
+    if dm_message is not None:
+        database.set_warning_dm(warn_id, dm_message.channel.id, dm_message.id)
+
+    await _sync_step_roles(bot, guild_id, target.id, kind)
+    return warn_id
+
+
+def _has_marker(message: discord.Message, warn_id: int) -> bool:
+    marker = f"{DM_MARKER_PREFIX}{warn_id}"
+    if marker in (message.content or ""):
+        return True
+    for emb in message.embeds:
+        footer = getattr(emb, "footer", None)
+        if footer is not None and getattr(footer, "text", None) and marker in footer.text:
+            return True
+    return False
+
+
+async def _dm_channel_for(bot, user_id: int):
+    user = bot.get_user(user_id)
+    if user is None:
+        try:
+            user = await bot.fetch_user(user_id)
+        except Exception:
+            return None
+    if user.dm_channel is not None:
+        return user.dm_channel
+    try:
+        return await user.create_dm()
+    except Exception:
+        return None
+
+
+async def _delete_dm_message(bot, record, warn_id: int, kind: str) -> bool:
+    """Delete the warning DM: stored id → marker search → reason search."""
+    bot_id = bot.user.id if bot.user else None
+
+    # 1) المعرّف المخزّن
     if record["dm_channel_id"] and record["dm_message_id"]:
         try:
             channel = bot.get_channel(record["dm_channel_id"])
@@ -101,11 +223,59 @@ async def remove_warning(bot, warn_id: int, executor) -> bool:
                 channel = await bot.fetch_channel(record["dm_channel_id"])
             message = await channel.fetch_message(record["dm_message_id"])
             await message.delete()
-            deleted = True
+            return True
         except Exception:
-            deleted = False
+            pass
 
+    channel = await _dm_channel_for(bot, record["user_id"])
+    if channel is None:
+        return False
+
+    # 2) البحث في تاريخ الخاص عبر المعرّف المخفي داخل الـ embed
+    try:
+        async for message in channel.history(limit=100):
+            if bot_id and message.author.id != bot_id:
+                continue
+            if _has_marker(message, warn_id):
+                await message.delete()
+                return True
+    except Exception:
+        pass
+
+    # 3) تحذيرات قديمة بلا معرّف: طابق سبب التحذير
+    try:
+        async for message in channel.history(limit=100):
+            if bot_id and message.author.id != bot_id:
+                continue
+            for emb in message.embeds:
+                for field in getattr(emb, "fields", []):
+                    if field.name == "السبب" and str(record["reason"]) in (field.value or ""):
+                        await message.delete()
+                        return True
+    except Exception:
+        pass
+
+    return False
+
+
+async def remove_warning(bot, warn_id: int, executor) -> bool:
+    """Delete the warning DM, mark it removed, update roles and log it."""
+    record = database.get_warning(warn_id)
+    if record is None or record["removed"]:
+        return False
+
+    kind = "normal"
+    try:
+        if "kind" in record.keys():
+            kind = _normalize_kind(record["kind"])
+    except Exception:
+        pass
+    info = KINDS[kind]
+
+    deleted = await _delete_dm_message(bot, record, warn_id, kind)
     database.remove_warning(warn_id)
+
+    role_name = await _sync_step_roles(bot, record["guild_id"], record["user_id"], kind)
 
     guild = bot.get_guild(record["guild_id"])
     target = guild.get_member(record["user_id"]) if guild else None
@@ -114,12 +284,18 @@ async def remove_warning(bot, warn_id: int, executor) -> bool:
 
         target = SimpleNamespace(id=record["user_id"], mention=f"<@{record['user_id']}>")
 
+    details = f"حذف رسالة الخاص: {'نعم' if deleted else 'لا (غير موجودة أو تعذّر حذفها)'}"
+    if role_name:
+        details += f" | الرتبة الحالية: {role_name}"
+    else:
+        details += " | تم تحديث رتب التحذير"
+
     embed = _log_embed(
-        "unwarn",
+        info["unaction"],
         target,
-        f"إزالة التحذير رقم #{warn_id} | السبب الأصلي: {record['reason']}",
+        f"إزالة {info['label']} رقم #{warn_id} | السبب الأصلي: {record['reason']}",
         executor,
-        details=f"تم حذف رسالة التحذير من الخاص: {'نعم' if deleted else 'لا (غير موجودة أو تعذّر حذفها)'}",
+        details=details,
         evidence=record["evidence"],
     )
     await send_log(bot, embed)

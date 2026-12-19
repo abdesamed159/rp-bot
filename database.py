@@ -55,6 +55,7 @@ def init_db() -> None:
                 reason TEXT NOT NULL,
                 details TEXT,
                 evidence TEXT,
+                kind TEXT NOT NULL DEFAULT 'normal',
                 dm_channel_id INTEGER,
                 dm_message_id INTEGER,
                 created_at INTEGER NOT NULL,
@@ -65,7 +66,7 @@ def init_db() -> None:
 
 
 def ensure_warnings_table() -> None:
-    """Create the warnings table if an older database file does not have it."""
+    """Create the warnings table (and add newer columns to older DB files)."""
     with get_conn() as c:
         c.execute(
             """
@@ -77,6 +78,7 @@ def ensure_warnings_table() -> None:
                 reason TEXT NOT NULL,
                 details TEXT,
                 evidence TEXT,
+                kind TEXT NOT NULL DEFAULT 'normal',
                 dm_channel_id INTEGER,
                 dm_message_id INTEGER,
                 created_at INTEGER NOT NULL,
@@ -84,6 +86,9 @@ def ensure_warnings_table() -> None:
             )
             """
         )
+        columns = {row[1] for row in c.execute("PRAGMA table_info(warnings)").fetchall()}
+        if "kind" not in columns:
+            c.execute("ALTER TABLE warnings ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal'")
 
 
 # ---------- التحذيرات ----------
@@ -94,8 +99,7 @@ def add_warning(
     reason: str,
     details: str | None = None,
     evidence: str | None = None,
-    dm_channel_id: int | None = None,
-    dm_message_id: int | None = None,
+    kind: str = "normal",
 ) -> int:
     ensure_warnings_table()
     with get_conn() as c:
@@ -103,8 +107,8 @@ def add_warning(
             """
             INSERT INTO warnings
                 (guild_id, user_id, executor_id, reason, details, evidence,
-                 dm_channel_id, dm_message_id, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 kind, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 guild_id,
@@ -113,24 +117,42 @@ def add_warning(
                 reason,
                 details,
                 evidence,
-                dm_channel_id,
-                dm_message_id,
+                kind,
                 now(),
             ),
         )
         return int(cur.lastrowid)
 
 
-def active_warnings(guild_id: int, user_id: int) -> list[sqlite3.Row]:
+def set_warning_dm(warn_id: int, channel_id: int | None, message_id: int | None) -> None:
+    """Save the DM message so it can be deleted later."""
     ensure_warnings_table()
     with get_conn() as c:
+        c.execute(
+            "UPDATE warnings SET dm_channel_id = ?, dm_message_id = ? WHERE id = ?",
+            (channel_id, message_id, warn_id),
+        )
+
+
+def active_warnings(guild_id: int, user_id: int, kind: str | None = None) -> list[sqlite3.Row]:
+    ensure_warnings_table()
+    with get_conn() as c:
+        if kind is None:
+            return c.execute(
+                """
+                SELECT * FROM warnings
+                WHERE guild_id = ? AND user_id = ? AND removed = 0
+                ORDER BY id DESC
+                """,
+                (guild_id, user_id),
+            ).fetchall()
         return c.execute(
             """
             SELECT * FROM warnings
-            WHERE guild_id = ? AND user_id = ? AND removed = 0
+            WHERE guild_id = ? AND user_id = ? AND removed = 0 AND kind = ?
             ORDER BY id DESC
             """,
-            (guild_id, user_id),
+            (guild_id, user_id, kind),
         ).fetchall()
 
 

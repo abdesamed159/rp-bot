@@ -14,6 +14,8 @@ ACTION_LABELS = {
     "mute": "TIMEOUT",
     "warn": "WARN",
     "unwarn": "UNWARN",
+    "blackwarn": "BLACK WARN",
+    "unblackwarn": "UNBLACK WARN",
     "clear": "CLEAR",
     "lock": "LOCK",
     "unlock": "UNLOCK",
@@ -26,6 +28,8 @@ ACTION_COLORS = {
     "mute": discord.Color.gold(),
     "warn": discord.Color.yellow(),
     "unwarn": discord.Color.green(),
+    "blackwarn": discord.Color.dark_red(),
+    "unblackwarn": discord.Color.green(),
     "clear": discord.Color.blurple(),
     "lock": discord.Color.dark_grey(),
     "unlock": discord.Color.teal(),
@@ -38,6 +42,8 @@ ACTION_DESCRIPTIONS = {
     "mute": "إسكات العضو مؤقتًا",
     "warn": "تحذير العضو (رسالة في الخاص)",
     "unwarn": "إزالة تحذير وحذف رسالته من الخاص",
+    "blackwarn": "بلاك ورن إداري (رسالة في الخاص)",
+    "unblackwarn": "إزالة البلاك ورن وحذف رسالته من الخاص",
     "clear": "مسح رسائل الروم",
     "lock": "قفل الروم",
     "unlock": "فتح الروم",
@@ -89,8 +95,8 @@ async def log_action(
         except Exception:
             pass
 
-    # فقط الأعضاء يستلمون رسالة خاص. التحذير يرسله warn_utils عشان نخزّن معرّف الرسالة.
-    if action != "warn" and isinstance(target, discord.Member):
+    # فقط الأعضاء يستلمون رسالة خاص. التحذيرات يرسلها warn_utils عشان تخزّن معرّف الرسالة.
+    if action not in ("warn", "blackwarn", "unblackwarn") and isinstance(target, discord.Member):
         try:
             await target.send(
                 content="تم اتخاذ إجراء بحقك داخل السيرفر. هذه تفاصيل الإجراء:",
@@ -208,18 +214,20 @@ class TargetSelect(discord.ui.UserSelect):
                 await interaction.edit_original_response(content=None, embed=embed, view=None)
             return
 
-        if self.action == "unwarn":
-            warnings = database.active_warnings(interaction.guild.id, member_obj.id)
+        if self.action in ("unwarn", "unblackwarn"):
+            kind = "black" if self.action == "unblackwarn" else "normal"
+            label = "بلاك ورن" if kind == "black" else "تحذيرات"
+            warnings = database.active_warnings(interaction.guild.id, member_obj.id, kind)
             if not warnings:
                 await interaction.response.edit_message(
-                    content=f"ℹ️ لا توجد تحذيرات نشطة على {member_obj.mention}.",
+                    content=f"ℹ️ لا توجد {label} نشطة على {member_obj.mention}.",
                     view=None,
                 )
                 return
             view = RobustView(timeout=180)
-            view.add_item(WarnSelect(member_obj, warnings))
+            view.add_item(WarnSelect(member_obj, warnings, kind))
             await interaction.response.edit_message(
-                content=f"اختر التحذير الذي تريد إزالته من {member_obj.mention}:",
+                content=f"اختر {'البلاك ورن' if kind == 'black' else 'التحذير'} الذي تريد إزالته من {member_obj.mention}:",
                 view=view,
             )
             return
@@ -248,23 +256,26 @@ class TargetSelect(discord.ui.UserSelect):
 class WarnSelect(discord.ui.Select):
     """Select which active warning to remove."""
 
-    def __init__(self, member: discord.Member, warnings: list):
+    def __init__(self, member: discord.Member, warnings: list, kind: str = "normal"):
         options = []
         for w in warnings[:25]:
             label = f"#{w['id']} - {w['reason']}"[:100]
             description = (w["details"] or "تحذير رسمي")[:100]
             options.append(discord.SelectOption(label=label, value=str(w["id"]), description=description))
-        super().__init__(placeholder="اختر التحذير...", options=options, min_values=1, max_values=1)
+        placeholder = "اختر البلاك ورن..." if kind == "black" else "اختر التحذير..."
+        super().__init__(placeholder=placeholder, options=options, min_values=1, max_values=1)
         self.member = member
         self.warnings = warnings
+        self.kind = kind
 
     async def callback(self, interaction: discord.Interaction):
         warn_id = int(self.values[0])
         deleted = await warn_utils.remove_warning(interaction.client, warn_id, interaction.user)
+        name = "البلاك ورن" if self.kind == "black" else "التحذير"
         text = (
-            f"✅ تمت إزالة التحذير **#{warn_id}** من {self.member.mention} وحذف رسالته من الخاص."
+            f"✅ تمت إزالة {name} **#{warn_id}** من {self.member.mention} وحذف رسالته من الخاص."
             if deleted
-            else f"✅ تمت إزالة التحذير **#{warn_id}** من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
+            else f"✅ تمت إزالة {name} **#{warn_id}** من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
         )
         if not interaction.response.is_done():
             await interaction.response.edit_message(content=text, view=None)
@@ -298,13 +309,21 @@ class UnitSelect(discord.ui.Select):
 class PunishModal(discord.ui.Modal):
     """Modal for entering the reason (and duration for mute) and evidence."""
 
-    def __init__(self, action: str, member: discord.Member, unit_multiplier: int = 1, unit_name: str = "دقيقة"):
+    def __init__(
+        self,
+        action: str,
+        member: discord.Member,
+        unit_multiplier: int = 1,
+        unit_name: str = "دقيقة",
+        kind: str = "normal",
+    ):
         title_action = ACTION_LABELS.get(action, action.upper())
         super().__init__(title=f"{title_action} - {member.display_name}"[:45])
         self.action = action
         self.member = member
         self.unit_multiplier = unit_multiplier
         self.unit_name = unit_name
+        self.kind = kind
 
         self.reason_input = discord.ui.TextInput(
             label="السبب (مطلوب)",
@@ -340,7 +359,11 @@ class PunishModal(discord.ui.Modal):
         reason = str(self.reason_input.value).strip()
         evidence = str(self.evidence_input.value).strip() or None
         minutes = None
-        details = "تحذير رسمي" if self.action == "warn" else None
+        details = (
+            "تحذير رسمي"
+            if self.action == "warn"
+            else ("بلاك ورن إداري" if self.action == "blackwarn" else None)
+        )
 
         if self.action == "mute":
             raw = str(self.duration_input.value).strip()
@@ -381,7 +404,9 @@ class PunishModal(discord.ui.Modal):
                     ephemeral=True,
                 )
 
-            elif self.action == "warn":
+            elif self.action in ("warn", "blackwarn"):
+                kind = "black" if self.action == "blackwarn" else "normal"
+                noun = "إصدار بلاك ورن إداري" if kind == "black" else "تحذير"
                 warn_id = await warn_utils.issue_warning(
                     interaction.client,
                     member,
@@ -389,9 +414,10 @@ class PunishModal(discord.ui.Modal):
                     executor=interaction.user,
                     details=details,
                     evidence=evidence,
+                    kind=kind,
                 )
                 await interaction.response.send_message(
-                    f"✅ تم تحذير {member.mention} وإرسال التفاصيل له في الخاص. (رقم التحذير: #{warn_id})",
+                    f"✅ تم {noun} لـ {member.mention} وإرسال التفاصيل له في الخاص. (رقم التحذير: #{warn_id})",
                     ephemeral=True,
                 )
         except discord.Forbidden:
@@ -529,6 +555,14 @@ class MenuCog(commands.Cog):
             allowed.add("warn")
             allowed.add("unwarn")
 
+        # بلاك ورن إداري: للإدارة (High Access) + رتب التحذير الأساسية
+        admin_warn_roles = set(getattr(config, "WARN_ROLE_IDS", []))
+        if config.HIGH_ACCESS_ROLE_ID:
+            admin_warn_roles.add(config.HIGH_ACCESS_ROLE_ID)
+        if role_ids & admin_warn_roles:
+            allowed.add("blackwarn")
+            allowed.add("unblackwarn")
+
         # الرتبة djh: إسكات + معلومات + تحذير
         if config.MUTE_INFO_WARN_ROLE_ID in role_ids:
             allowed.add("mute")
@@ -544,7 +578,7 @@ class MenuCog(commands.Cog):
 
     @app_commands.command(
         name="menu",
-        description="قائمة الإدارة: ban/kick/timeout/warn/unwarn/clear/lock/unlock/userinfo",
+        description="قائمة الإدارة: ban/kick/timeout/warn/blackwarn/clear/lock/unlock/userinfo",
     )
     @app_commands.guilds(config.GUILD_ID)
     async def menu(self, interaction: discord.Interaction):
@@ -555,11 +589,14 @@ class MenuCog(commands.Cog):
         allowed = self._allowed_actions(interaction.user)
         view = RobustView(timeout=180)
         member_actions = [a for a in ("ban", "kick", "mute", "warn", "unwarn") if a in allowed]
+        admin_actions = [a for a in ("blackwarn", "unblackwarn") if a in allowed]
         channel_actions = [a for a in ("clear", "lock", "unlock") if a in allowed]
         info_actions = ["userinfo"] if "userinfo" in allowed else []
 
         if member_actions:
             view.add_item(ActionSelect(member_actions, placeholder="━━ أوامر الأعضاء ━━"))
+        if admin_actions:
+            view.add_item(ActionSelect(admin_actions, placeholder="━━ تحذيرات الإدارة ━━"))
         if channel_actions:
             view.add_item(ActionSelect(channel_actions, placeholder="━━ أوامر الروم ━━"))
         if info_actions:
