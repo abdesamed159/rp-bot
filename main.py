@@ -18,7 +18,7 @@ class RPBot(commands.Bot):
         database.init_db()
         cogs = ["verify", "menu_cog"]
         for cog in cogs:
-            await self.load_extension(f"cogs.{cog}")
+            await self.load_extension(cog)
             print(f"✅ تم تحميل: {cog}")
         # إعادة ضبط رتب التحذير حسب عدد التحذيرات المخزنة
         await warn_utils.reconcile_step_roles(self)
@@ -31,7 +31,7 @@ class RPBot(commands.Bot):
                 self.tree.clear_commands(guild=guild)
                 await self.tree.sync(guild=guild)
                 for cog in cogs:
-                    await self.reload_extension(f"cogs.{cog}")
+                    await self.reload_extension(cog)
                 synced = await self.tree.sync(guild=guild)
                 print(f"✅ تمت مزامنة {len(synced)} أمر/أوامر مع السيرفر {config.GUILD_ID}: {[c.name for c in synced]}")
             else:
