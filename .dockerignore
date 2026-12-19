@@ -1,0 +1,9 @@
+__pycache__
+*.pyc
+*.log
+bot_log.txt
+run*.txt
+fore*.txt
+watchdog.ps1
+run_bot.cmd
+.env

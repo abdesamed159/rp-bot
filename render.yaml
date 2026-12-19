@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: rp-bot
+    env: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: GUILD_ID
+        value: 1555594495993847839
+      - key: APPROVAL_CHANNEL_ID
+        value: 0
+      - key: EVENTS_CHANNEL_ID
+        value: 0
+      - key: TIMEZONE
+        value: Africa/Algiers
+      - key: PORT
+        value: 10000

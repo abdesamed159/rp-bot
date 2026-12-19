@@ -1,0 +1,371 @@
+import discord
+from discord import app_commands
+from discord.ext import commands
+from datetime import timedelta
+
+import config
+
+
+ACTION_LABELS = {
+    "ban": "BAN",
+    "kick": "KICK",
+    "mute": "TIMEOUT",
+    "warn": "WARN",
+}
+
+ACTION_COLORS = {
+    "ban": discord.Color.red(),
+    "kick": discord.Color.orange(),
+    "mute": discord.Color.gold(),
+    "warn": discord.Color.yellow(),
+}
+
+UNIT_OPTIONS = {
+    "دقيقة": 1,
+    "ساعة": 60,
+    "يوم": 1440,
+    "أسبوع": 10080,
+}
+
+
+def _is_image_url(url: str) -> bool:
+    lower = url.lower().split("?")[0]
+    return lower.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"))
+
+
+async def log_action(
+    bot: commands.Bot,
+    action: str,
+    target: discord.Member,
+    reason: str,
+    executor: discord.abc.User,
+    details: str | None = None,
+    evidence: str | None = None,
+):
+    channel = bot.get_channel(config.LOG_CHANNEL_ID)
+    action_name = ACTION_LABELS.get(action, action.upper())
+    embed = discord.Embed(
+        title=f"📝 {action_name}",
+        color=ACTION_COLORS.get(action, discord.Color.blurple()),
+        timestamp=discord.utils.utcnow(),
+    )
+    embed.add_field(name="العملية", value=action_name, inline=True)
+    embed.add_field(name="المنفذ", value=f"{executor.mention} ({executor.id})", inline=True)
+    embed.add_field(name="الهدف", value=f"{target.mention} ({target.id})", inline=True)
+    embed.add_field(name="السبب", value=reason, inline=False)
+    embed.add_field(name="التفاصيل", value=details or "لا يوجد", inline=False)
+    if evidence:
+        embed.add_field(name="الدليل", value=evidence, inline=False)
+        if _is_image_url(evidence):
+            embed.set_image(url=evidence)
+
+    if channel:
+        try:
+            await channel.send(embed=embed)
+        except Exception:
+            pass
+
+    # DM the punished/target user (not the executor)
+    try:
+        dm_text = (
+            "⚠️ لقد تم تحذيرك داخل السيرفر. هذه تفاصيل التحذير:"
+            if action == "warn"
+            else "تم اتخاذ إجراء بحقك داخل السيرفر. هذه تفاصيل الإجراء:"
+        )
+        await target.send(content=dm_text, embed=embed)
+    except Exception:
+        pass
+
+
+class RobustView(discord.ui.View):
+    """View that reports callback errors to the user instead of silently failing."""
+
+    def __init__(self, *, timeout: float | None = 180):
+        super().__init__(timeout=timeout)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        try:
+            msg = f"❌ حدث خطأ أثناء معالجة '{getattr(item, 'placeholder', type(item).__name__)}': {error}"
+            if not interaction.response.is_done():
+                await interaction.response.send_message(msg, ephemeral=True)
+            else:
+                await interaction.followup.send(msg, ephemeral=True)
+        except Exception:
+            pass
+        print(f"❌ View error: {error}")
+
+
+class ActionSelect(discord.ui.Select):
+    """Select menu for choosing the moderation action."""
+
+    def __init__(self, allowed: set[str]):
+        options = []
+        if "ban" in allowed:
+            options.append(discord.SelectOption(label="ban", value="ban", description="حظر العضو من السيرفر"))
+        if "kick" in allowed:
+            options.append(discord.SelectOption(label="kick", value="kick", description="طرد العضو من السيرفر"))
+        if "mute" in allowed:
+            options.append(discord.SelectOption(label="timeout", value="mute", description="إسكات العضو مؤقتًا"))
+        if "warn" in allowed:
+            options.append(discord.SelectOption(label="warn", value="warn", description="تحذير العضو (رسالة في الخاص)"))
+        super().__init__(placeholder="اختر العملية...", options=options, min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        action = self.values[0]
+        view = RobustView(timeout=180)
+        view.add_item(TargetSelect(action))
+        if not interaction.response.is_done():
+            await interaction.response.edit_message(
+                content=f"اختر العضو المستهدف لعملية **{ACTION_LABELS.get(action, action.upper())}**.",
+                view=view,
+            )
+        else:
+            await interaction.edit_original_response(
+                content=f"اختر العضو المستهدف لعملية **{ACTION_LABELS.get(action, action.upper())}**.",
+                view=view,
+            )
+
+
+class TargetSelect(discord.ui.UserSelect):
+    """Select menu for choosing the target member."""
+
+    def __init__(self, action: str):
+        super().__init__(placeholder="اختر العضو المستهدف", min_values=1, max_values=1)
+        self.action = action
+
+    async def callback(self, interaction: discord.Interaction):
+        if not interaction.guild:
+            await interaction.response.edit_message(content="❌ هذا الأمر يعمل داخل السيرفر فقط.", view=None)
+            return
+
+        selected_id = int(self.values[0].id)
+        member_obj = interaction.guild.get_member(selected_id)
+        if member_obj is None:
+            try:
+                member_obj = await interaction.guild.fetch_member(selected_id)
+            except Exception:
+                member_obj = None
+
+        if member_obj is None:
+            await interaction.response.edit_message(content="❌ العضو غير موجود في السيرفر.", view=None)
+            return
+
+        if member_obj.id == interaction.user.id:
+            await interaction.response.edit_message(content="❌ لا يمكنك اختيار نفسك.", view=None)
+            return
+        if member_obj.bot:
+            await interaction.response.edit_message(content="❌ لا يمكن اختيار بوت.", view=None)
+            return
+        #_rbac: للتحذير فقط نسمح حتى بأعضاء الإدارة (High Access) حسب طلب المستخدم
+        if self.action != "warn" and config.HIGH_ACCESS_ROLE_ID and any(r.id == config.HIGH_ACCESS_ROLE_ID for r in member_obj.roles):
+            await interaction.response.edit_message(
+                content=f"❌ لا يمكن اختيار {member_obj.mention} لأنه يملك رتبة الحماية (High Access).",
+                view=None,
+            )
+            return
+
+        # التحذير لا يحتاج صلاحية على رتبة العضو (أوامر الإدارة تحتاج ذلك)
+        if self.action != "warn":
+            me = interaction.guild.me
+            if me and member_obj.top_role >= me.top_role:
+                await interaction.response.edit_message(
+                    content=f"❌ لا يمكن تنفيذ الإجراء على {member_obj.mention} لأن رتبته أعلى من رتبة البوت أو مساوية لها.",
+                    view=None,
+                )
+                return
+
+        if self.action == "mute":
+            view = RobustView(timeout=180)
+            view.add_item(UnitSelect(self.action, member_obj))
+            if not interaction.response.is_done():
+                await interaction.response.edit_message(
+                    content=f"اختر وحدة مدة الـ timeout لـ {member_obj.mention}:",
+                    view=view,
+                )
+            else:
+                await interaction.edit_original_response(
+                    content=f"اختر وحدة مدة الـ timeout لـ {member_obj.mention}:",
+                    view=view,
+                )
+        else:
+            modal = PunishModal(self.action, member_obj)
+            if not interaction.response.is_done():
+                await interaction.response.send_modal(modal)
+            else:
+                await interaction.followup.send_modal(modal)
+
+
+class UnitSelect(discord.ui.Select):
+    """Select for choosing the unit of mute duration."""
+
+    def __init__(self, action: str, member: discord.Member):
+        self.action = action
+        self.member = member
+        options = [discord.SelectOption(label=label, value=label) for label in UNIT_OPTIONS]
+        super().__init__(placeholder="اختر وحدة المدة...", options=options, min_values=1, max_values=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        unit = self.values[0]
+        modal = PunishModal(
+            self.action,
+            self.member,
+            unit_multiplier=UNIT_OPTIONS[unit],
+            unit_name=unit,
+        )
+        if not interaction.response.is_done():
+            await interaction.response.send_modal(modal)
+        else:
+            await interaction.followup.send_modal(modal)
+
+
+class PunishModal(discord.ui.Modal):
+    """Modal for entering the reason (and duration for mute) and evidence."""
+
+    def __init__(self, action: str, member: discord.Member, unit_multiplier: int = 1, unit_name: str = "دقيقة"):
+        title_action = ACTION_LABELS.get(action, action.upper())
+        super().__init__(title=f"{title_action} - {member.display_name}"[:45])
+        self.action = action
+        self.member = member
+        self.unit_multiplier = unit_multiplier
+        self.unit_name = unit_name
+
+        self.reason_input = discord.ui.TextInput(
+            label="السبب (مطلوب)",
+            style=discord.TextStyle.paragraph,
+            required=True,
+            max_length=500,
+            placeholder="اكتب سبب الإجراء...",
+        )
+        self.evidence_input = discord.ui.TextInput(
+            label="الدليل (رابط صورة يفضل) - اختياري",
+            style=discord.TextStyle.short,
+            required=False,
+            max_length=500,
+            placeholder="https://... (image link)",
+        )
+
+        if action == "mute":
+            self.duration_input = discord.ui.TextInput(
+                label=f"المدة ({unit_name}) - رقم فقط",
+                style=discord.TextStyle.short,
+                required=True,
+                max_length=4,
+                placeholder="مثال: 2",
+            )
+            self.add_item(self.duration_input)
+            self.add_item(self.reason_input)
+            self.add_item(self.evidence_input)
+        else:
+            self.add_item(self.reason_input)
+            self.add_item(self.evidence_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        reason = str(self.reason_input.value).strip()
+        evidence = str(self.evidence_input.value).strip() or None
+        minutes = None
+        details = None
+
+        if self.action == "mute":
+            raw = str(self.duration_input.value).strip()
+            try:
+                number = int(raw)
+            except ValueError:
+                await interaction.response.send_message("⚠️ المدة يجب أن تكون رقمًا صحيحًا.", ephemeral=True)
+                return
+            if number < 1:
+                await interaction.response.send_message("⚠️ المدة يجب أن تكون أكبر من 0.", ephemeral=True)
+                return
+            minutes = number * self.unit_multiplier
+            details = f"{number} {self.unit_name} ({minutes} دقيقة)"
+
+        if self.action == "warn":
+            details = "تحذير رسمي"
+
+        member = self.member
+        # Re-fetch member to reduce stale state issues
+        if interaction.guild:
+            fresh = interaction.guild.get_member(member.id)
+            if fresh is not None:
+                member = fresh
+
+        try:
+            if self.action == "ban":
+                await member.ban(reason=f"{reason} | بواسطة {interaction.user}")
+                await log_action(interaction.client, "ban", member, reason, executor=interaction.user, details=details, evidence=evidence)
+                await interaction.response.send_message(f"✅ تم حظر {member.mention}.", ephemeral=True)
+
+            elif self.action == "kick":
+                await member.kick(reason=f"{reason} | بواسطة {interaction.user}")
+                await log_action(interaction.client, "kick", member, reason, executor=interaction.user, details=details, evidence=evidence)
+                await interaction.response.send_message(f"✅ تم طرد {member.mention}.", ephemeral=True)
+
+            elif self.action == "mute":
+                until = discord.utils.utcnow() + timedelta(minutes=minutes)
+                await member.timeout(until, reason=f"{reason} | بواسطة {interaction.user}")
+                await log_action(interaction.client, "mute", member, reason, executor=interaction.user, details=details, evidence=evidence)
+                await interaction.response.send_message(
+                    f"✅ تم إعطاء تايم اوت لـ {member.mention} لمدة {details}.",
+                    ephemeral=True,
+                )
+
+            elif self.action == "warn":
+                await log_action(interaction.client, "warn", member, reason, executor=interaction.user, details=details, evidence=evidence)
+                await interaction.response.send_message(
+                    f"✅ تم تحذير {member.mention} وإرسال التفاصيل له في الخاص.",
+                    ephemeral=True,
+                )
+        except discord.Forbidden:
+            await interaction.response.send_message("❌ لا أملك صلاحية تنفيذ هذا الإجراء (تحقق من رتبة البوت وصلاحياته).", ephemeral=True)
+        except discord.HTTPException as e:
+            await interaction.response.send_message(f"❌ فشل تنفيذ الإجراء: {e}", ephemeral=True)
+
+
+class MenuCog(commands.Cog):
+    def __init__(self, bot: commands.Bot):
+        self.bot = bot
+
+    def _allowed_actions(self, user: discord.Member) -> set[str]:
+        allowed: set[str] = set()
+        role_ids = {r.id for r in user.roles}
+        if config.BAN_ROLE_ID in role_ids:
+            allowed.add("ban")
+        if config.KICK_ROLE_ID in role_ids:
+            allowed.add("kick")
+        if config.TIMEOUT_ROLE_ID in role_ids:
+            allowed.add("mute")
+        # التحذير: رتب التحذير المخصصة + High Access
+        warn_roles = set(getattr(config, "WARN_ROLE_IDS", []))
+        if config.WARN_ROLE_ID:
+            warn_roles.add(config.WARN_ROLE_ID)
+        if config.HIGH_ACCESS_ROLE_ID:
+            warn_roles.add(config.HIGH_ACCESS_ROLE_ID)
+        if role_ids & warn_roles:
+            allowed.add("warn")
+        return allowed
+
+    @app_commands.command(name="menu", description="فتح قائمة أوامر الإدارة (ban/kick/timeout/warn)")
+    @app_commands.guilds(config.GUILD_ID)
+    async def menu(self, interaction: discord.Interaction):
+        if not isinstance(interaction.user, discord.Member):
+            await interaction.response.send_message("❌ هذا الأمر يعمل داخل السيرفر فقط.", ephemeral=True)
+            return
+
+        allowed = self._allowed_actions(interaction.user)
+        if not allowed:
+            await interaction.response.send_message(
+                "❌ لا تملك صلاحية لاستخدام أوامر الإدارة المتاحة.",
+                ephemeral=True,
+            )
+            return
+
+        view = RobustView(timeout=180)
+        view.add_item(ActionSelect(allowed))
+        await interaction.response.send_message(
+            "اختر العملية من القائمة:",
+            view=view,
+            ephemeral=True,
+        )
+
+
+async def setup(bot: commands.Bot):
+    await bot.add_cog(MenuCog(bot))

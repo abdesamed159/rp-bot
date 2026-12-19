@@ -1,0 +1,46 @@
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _int(name: str) -> int:
+    try:
+        return int(os.getenv(name, "0"))
+    except ValueError:
+        return 0
+
+
+TOKEN = os.getenv("DISCORD_TOKEN", "")
+GUILD_ID = _int("GUILD_ID")
+APPROVAL_CHANNEL_ID = _int("APPROVAL_CHANNEL_ID")
+EVENTS_CHANNEL_ID = _int("EVENTS_CHANNEL_ID")
+CITIZEN_ROLE_ID = 1555594495993847839
+VERIFIED_ROLE_ID = 1582456045073342556
+VERIFY_CHANNEL_ID = 1582457510592253952
+STAFF_ROLE_ID = _int("STAFF_ROLE_ID")
+TICKET_CATEGORY_ID = _int("TICKET_CATEGORY_ID")
+TIMEZONE = os.getenv("TIMEZONE", "Africa/Algiers")
+
+# إعدادات الاقتصاد (تقدر تغيرها)
+CURRENCY = "💵"
+START_CASH = 500
+WORK_COOLDOWN = 60 * 60          # ساعة
+WORK_MIN, WORK_MAX = 100, 300
+DAILY_COOLDOWN = 24 * 60 * 60    # يوم
+DAILY_AMOUNT = 500
+WELCOME_CHANNEL_ID = 1582460183211151431
+
+# --- IDs للأوامر moderation/select menu ---
+BAN_ROLE_ID = 1555629302999945318
+KICK_ROLE_ID = 1555629376962560111
+TIMEOUT_ROLE_ID = 1555629511180296213
+# رتب التحذير (أكثر من رتبة). تقدر تضيف/تعدل الأرقام هنا مباشرة.
+WARN_ROLE_IDS = [
+    1582418762043363408,
+    1582418678824046713,
+]
+# للتوافق مع الإعداد القديم (إن وُجد WARN_ROLE_ID في .env)
+WARN_ROLE_ID = _int("WARN_ROLE_ID")
+HIGH_ACCESS_ROLE_ID = 1555594631020814406
+LOG_CHANNEL_ID = 1580684467876667402
