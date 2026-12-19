@@ -258,6 +258,89 @@ async def _delete_dm_message(bot, record, warn_id: int, kind: str) -> bool:
     return False
 
 
+async def find_dm_warnings(bot, user_id: int, kind: str = "normal") -> list[dict]:
+    """Find warning DMs in the user's history when no DB record exists."""
+    channel = await _dm_channel_for(bot, user_id)
+    if channel is None:
+        return []
+
+    kind = _normalize_kind(kind)
+    wanted_title = f"📝 {KINDS[kind]['label']}"
+    found: list[dict] = []
+    bot_id = bot.user.id if bot.user else None
+    try:
+        async for message in channel.history(limit=100):
+            if bot_id and message.author.id != bot_id:
+                continue
+            for emb in message.embeds:
+                if wanted_title not in (emb.title or ""):
+                    continue
+                reason = "لا يوجد"
+                for field in getattr(emb, "fields", []):
+                    if field.name == "السبب":
+                        reason = field.value or "لا يوجد"
+                found.append(
+                    {
+                        "id": message.id,
+                        "reason": reason,
+                        "details": "تحذير قديم من تاريخ الخاص",
+                    }
+                )
+                break
+    except Exception:
+        pass
+    return found
+
+
+async def remove_dm_warning(
+    bot,
+    message_id: int,
+    executor,
+    kind: str,
+    guild_id: int,
+    user_id: int,
+) -> bool:
+    """Delete a warning DM that has no DB record (e.g. after a redeploy)."""
+    channel = await _dm_channel_for(bot, user_id)
+    if channel is None:
+        return False
+
+    try:
+        message = await channel.fetch_message(message_id)
+    except Exception:
+        return False
+
+    reason = "لا يوجد"
+    for emb in message.embeds:
+        for field in getattr(emb, "fields", []):
+            if field.name == "السبب":
+                reason = field.value or "لا يوجد"
+
+    try:
+        await message.delete()
+    except Exception:
+        return False
+
+    kind = _normalize_kind(kind)
+    info = KINDS[kind]
+    guild = bot.get_guild(guild_id)
+    target = guild.get_member(user_id) if guild else None
+    if target is None:
+        from types import SimpleNamespace
+
+        target = SimpleNamespace(id=user_id, mention=f"<@{user_id}>")
+
+    embed = _log_embed(
+        info["unaction"],
+        target,
+        f"إزالة {info['label']} قديم | السبب الأصلي: {reason}",
+        executor,
+        details="تم حذف رسالة التحذير من الخاص (سجل قديم)",
+    )
+    await send_log(bot, embed)
+    return True
+
+
 async def remove_warning(bot, warn_id: int, executor) -> bool:
     """Delete the warning DM, mark it removed, update roles and log it."""
     record = database.get_warning(warn_id)

@@ -218,6 +218,11 @@ class TargetSelect(discord.ui.UserSelect):
             kind = "black" if self.action == "unblackwarn" else "normal"
             label = "بلاك ورن" if kind == "black" else "تحذيرات"
             warnings = database.active_warnings(interaction.guild.id, member_obj.id, kind)
+            from_history = False
+            if not warnings:
+                # التحذيرات القديمة ضاعت من قاعدة البيانات بعد إعادة النشر؛ نبحث في الخاص.
+                warnings = await warn_utils.find_dm_warnings(interaction.client, member_obj.id, kind)
+                from_history = bool(warnings)
             if not warnings:
                 await interaction.response.edit_message(
                     content=f"ℹ️ لا توجد {label} نشطة على {member_obj.mention}.",
@@ -225,7 +230,7 @@ class TargetSelect(discord.ui.UserSelect):
                 )
                 return
             view = RobustView(timeout=180)
-            view.add_item(WarnSelect(member_obj, warnings, kind))
+            view.add_item(WarnSelect(member_obj, warnings, kind, from_history=from_history))
             await interaction.response.edit_message(
                 content=f"اختر {'البلاك ورن' if kind == 'black' else 'التحذير'} الذي تريد إزالته من {member_obj.mention}:",
                 view=view,
@@ -256,10 +261,14 @@ class TargetSelect(discord.ui.UserSelect):
 class WarnSelect(discord.ui.Select):
     """Select which active warning to remove."""
 
-    def __init__(self, member: discord.Member, warnings: list, kind: str = "normal"):
+    def __init__(self, member: discord.Member, warnings: list, kind: str = "normal", from_history: bool = False):
         options = []
-        for w in warnings[:25]:
-            label = f"#{w['id']} - {w['reason']}"[:100]
+        for index, w in enumerate(warnings[:25]):
+            label = (
+                f"#{index + 1} قديم - {w['reason']}"
+                if from_history
+                else f"#{w['id']} - {w['reason']}"
+            )[:100]
             description = (w["details"] or "تحذير رسمي")[:100]
             options.append(discord.SelectOption(label=label, value=str(w["id"]), description=description))
         placeholder = "اختر البلاك ورن..." if kind == "black" else "اختر التحذير..."
@@ -267,15 +276,27 @@ class WarnSelect(discord.ui.Select):
         self.member = member
         self.warnings = warnings
         self.kind = kind
+        self.from_history = from_history
 
     async def callback(self, interaction: discord.Interaction):
         warn_id = int(self.values[0])
-        deleted = await warn_utils.remove_warning(interaction.client, warn_id, interaction.user)
+        if self.from_history:
+            deleted = await warn_utils.remove_dm_warning(
+                interaction.client,
+                warn_id,
+                interaction.user,
+                self.kind,
+                interaction.guild.id,
+                self.member.id,
+            )
+        else:
+            deleted = await warn_utils.remove_warning(interaction.client, warn_id, interaction.user)
         name = "البلاك ورن" if self.kind == "black" else "التحذير"
+        display = " القديم" if self.from_history else f" **#{warn_id}**"
         text = (
-            f"✅ تمت إزالة {name} **#{warn_id}** من {self.member.mention} وحذف رسالته من الخاص."
+            f"✅ تمت إزالة {name}{display} من {self.member.mention} وحذف رسالته من الخاص."
             if deleted
-            else f"✅ تمت إزالة {name} **#{warn_id}** من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
+            else f"✅ تمت إزالة {name}{display} من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
         )
         if not interaction.response.is_done():
             await interaction.response.edit_message(content=text, view=None)
