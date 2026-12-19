@@ -201,6 +201,7 @@ async def issue_warning(
         database.set_warning_dm(warn_id, dm_message.channel.id, dm_message.id)
 
     await _sync_step_roles(bot, guild_id, target.id, kind)
+    await notify_max_warning(bot, target, kind)
     return warn_id
 
 
@@ -399,6 +400,64 @@ async def remove_warning(bot, warn_id: int, executor) -> bool:
         executor,
         details=details,
         evidence=record["evidence"],
+    )
+    await send_log(bot, embed)
+    return deleted
+
+
+async def notify_max_warning(bot, target, kind: str = "normal") -> None:
+    """Post a notice in the max-warnings channel when a member reaches the limit."""
+    kind = _normalize_kind(kind)
+    guild_id = target.guild.id if getattr(target, "guild", None) else config.GUILD_ID
+    count = len(database.active_warnings(guild_id, target.id, kind))
+    if count != config.WARNING_LIMIT:
+        return
+
+    channel = bot.get_channel(config.MAX_WARNING_CHANNEL_ID)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(config.MAX_WARNING_CHANNEL_ID)
+        except Exception:
+            return
+
+    try:
+        await channel.send(
+            f"⚠️ **الحد الأقصى للتحذيرات**\n"
+            f"العضو {target.mention} وصل إلى **{count}** تحذيرًا. "
+            f"تدخل الإدارة لمعالجة الحالة."
+        )
+    except Exception:
+        pass
+
+
+async def remove_all_warnings(bot, member: discord.Member, kind: str = "normal") -> int:
+    """Remove every active warning of the given kind for the member."""
+    kind = _normalize_kind(kind)
+    info = KINDS[kind]
+    guild_id = member.guild.id
+    records = database.active_warnings(guild_id, member.id, kind)
+    if not records:
+        return 0
+
+    deleted = 0
+    for record in records:
+        try:
+            if await _delete_dm_message(bot, record, record["id"], kind):
+                deleted += 1
+        except Exception:
+            pass
+        database.remove_warning(record["id"])
+
+    await _sync_step_roles(bot, guild_id, member.id, kind)
+
+    target = member
+    details = f"تم تصفير {len(records)} تحذيرًا | رسائل الخاص المحذوفة: {'نعم' if deleted == len(records) else 'جزئية'}"
+    embed = _log_embed(
+        info["unaction"],
+        target,
+        f"إزالة كل {info['label']} للعضو {target.mention}",
+        member,
+        details=details,
     )
     await send_log(bot, embed)
     return deleted

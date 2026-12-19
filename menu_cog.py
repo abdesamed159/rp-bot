@@ -271,6 +271,9 @@ class WarnSelect(discord.ui.Select):
             )[:100]
             description = (w["details"] or "تحذير رسمي")[:100]
             options.append(discord.SelectOption(label=label, value=str(w["id"]), description=description))
+        options.append(
+            discord.SelectOption(label="clear all", value="all", description="تصفير كل التحذيرات دفعة واحدة")
+        )
         placeholder = "اختر البلاك ورن..." if kind == "black" else "اختر التحذير..."
         super().__init__(placeholder=placeholder, options=options, min_values=1, max_values=1)
         self.member = member
@@ -279,8 +282,16 @@ class WarnSelect(discord.ui.Select):
         self.from_history = from_history
 
     async def callback(self, interaction: discord.Interaction):
-        warn_id = int(self.values[0])
-        if self.from_history:
+        selected = self.values[0]
+        if selected == "all":
+            removed = await warn_utils.remove_all_warnings(
+                interaction.client,
+                self.member,
+                self.kind,
+            )
+            text = f"✅ تم تصفير كل التحذيرات من {self.member.mention} ({removed} تحذيرًا)."
+        elif self.from_history:
+            warn_id = int(selected)
             deleted = await warn_utils.remove_dm_warning(
                 interaction.client,
                 warn_id,
@@ -289,15 +300,22 @@ class WarnSelect(discord.ui.Select):
                 interaction.guild.id,
                 self.member.id,
             )
+            name = "البلاك ورن" if self.kind == "black" else "التحذير"
+            text = (
+                f"✅ تمت إزالة {name} القديم من {self.member.mention} وحذف رسالته من الخاص."
+                if deleted
+                else f"✅ تمت إزالة {name} القديم من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
+            )
         else:
+            warn_id = int(selected)
             deleted = await warn_utils.remove_warning(interaction.client, warn_id, interaction.user)
-        name = "البلاك ورن" if self.kind == "black" else "التحذير"
-        display = " القديم" if self.from_history else f" **#{warn_id}**"
-        text = (
-            f"✅ تمت إزالة {name}{display} من {self.member.mention} وحذف رسالته من الخاص."
-            if deleted
-            else f"✅ تمت إزالة {name}{display} من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
-        )
+            name = "البلاك ورن" if self.kind == "black" else "التحذير"
+            display = f" **#{warn_id}**"
+            text = (
+                f"✅ تمت إزالة {name}{display} من {self.member.mention} وحذف رسالته من الخاص."
+                if deleted
+                else f"✅ تمت إزالة {name}{display} من {self.member.mention}. (رسالة الخاص غير موجودة أو تعذّر حذفها)"
+            )
         if not interaction.response.is_done():
             await interaction.response.edit_message(content=text, view=None)
         else:
